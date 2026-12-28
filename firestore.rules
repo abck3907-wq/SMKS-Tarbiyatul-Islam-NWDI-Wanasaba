@@ -1,0 +1,211 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net — default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'abck3907@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUserAccount(data) {
+      return data.uid is string
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.role in ['admin', 'kepala_sekolah', 'wakakur', 'wakasis', 'wali_kelas', 'guru', 'siswa', 'orang_tua']
+        && data.status in ['aktif', 'nonaktif']
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('linkedStudentId' in data) || (data.linkedStudentId is string && data.linkedStudentId.size() <= 128));
+    }
+
+    function isValidSchoolProfile(data) {
+      return data.id is string
+        && isValidId(data.id)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.npsn is string
+        && data.npsn.size() <= 20
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && (!('accreditation' in data) || (data.accreditation is string && data.accreditation.size() <= 16))
+        && (!('curriculum' in data) || (data.curriculum is string && data.curriculum.size() <= 100))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('district' in data) || (data.district is string && data.district.size() <= 120))
+        && (!('province' in data) || (data.province is string && data.province.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('principalName' in data) || (data.principalName is string && data.principalName.size() <= 140))
+        && (!('principalNip' in data) || (data.principalNip is string && data.principalNip.size() <= 40))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 40))
+        && (!('semester' in data) || data.semester in ['Ganjil', 'Genap'])
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 350000))
+        && (!('heroImageUrl' in data) || (data.heroImageUrl is string && data.heroImageUrl.size() <= 350000));
+    }
+
+    function isValidSchoolRecord(data) {
+      return data.id is string
+        && isValidId(data.id)
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 64
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() <= 200
+        && (!('dataMap' in data) || data.dataMap is map);
+    }
+
+    function isValidChatMessage(data) {
+      return data.id is string
+        && isValidId(data.id)
+        && data.studentId is string
+        && isValidId(data.studentId)
+        && data.senderId is string
+        && isValidId(data.senderId)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 120
+        && data.senderRole in ['guru', 'wali_kelas', 'orang_tua', 'admin']
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 2000;
+    }
+
+    // Administrator registry — admin read/write only
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Private user account profiles (PII strictly isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerified()
+        && request.auth.uid == userId
+        && isValidUserAccount(incoming())
+        && incoming().keys().hasAll(['uid', 'displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'email', 'role', 'status', 'phone', 'linkedStudentId', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role != 'admin' || isAdmin());
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserAccount(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid
+        && (
+          (isAdmin()) ||
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'linkedStudentId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // School identity profiles
+    match /school_profiles/{profileId} {
+      allow get: if isValidId(profileId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(profileId)
+        && isVerified()
+        && isValidSchoolProfile(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(profileId)
+        && isVerified()
+        && isValidSchoolProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(profileId) && isAdmin();
+    }
+
+    // Scoped operational records per workspace owner
+    match /school_workspaces/{workspaceId}/records/{recordId} {
+      allow get: if isValidId(workspaceId) && isValidId(recordId) && isVerified() && (workspaceId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (workspaceId == request.auth.uid || isAdmin());
+      allow create: if isValidId(workspaceId)
+        && isValidId(recordId)
+        && isVerified()
+        && (workspaceId == request.auth.uid || isAdmin())
+        && isValidSchoolRecord(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().keys().hasAll(['id', 'category', 'ownerId', 'title', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'category', 'ownerId', 'title', 'dataMap', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId)
+        && isValidId(recordId)
+        && isVerified()
+        && (workspaceId == request.auth.uid || isAdmin())
+        && isValidSchoolRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'dataMap', 'updatedAt']);
+      allow delete: if isValidId(workspaceId)
+        && isValidId(recordId)
+        && isVerified()
+        && (workspaceId == request.auth.uid || isAdmin());
+    }
+
+    // Interactive parent-teacher chat messages inside E-Raport
+    match /school_workspaces/{workspaceId}/chats/{messageId} {
+      allow get: if isValidId(workspaceId) && isValidId(messageId) && isVerified() && (workspaceId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (workspaceId == request.auth.uid || isAdmin());
+      allow create: if isValidId(workspaceId)
+        && isValidId(messageId)
+        && isVerified()
+        && (workspaceId == request.auth.uid || isAdmin())
+        && isValidChatMessage(incoming())
+        && incoming().senderId == request.auth.uid
+        && incoming().keys().hasAll(['id', 'studentId', 'senderId', 'senderName', 'senderRole', 'message', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'studentId', 'senderId', 'senderName', 'senderRole', 'message', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(workspaceId)
+        && isValidId(messageId)
+        && isVerified()
+        && (workspaceId == request.auth.uid || isAdmin());
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SMK TARBIYATUL ISLAM NWDI WANASABA",
+  "description": "Sistem Administrasi Sekolah Terpadu, Monitoring Guru & Siswa, CBT, dan E-Raport sesuai Dapodik untuk SMK TARBIYATUL ISLAM NWDI WANASABA.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
